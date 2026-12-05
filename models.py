@@ -242,7 +242,7 @@ class GESNet(nn.Module):
             "gestures": gest_preds,
             "errors": err_preds,
             "cot_stream": cot_stream,
-            "cot_gates": action_weights.view(B, T_max, 16, -1),
+            "cot_gates": action_weights.view(B, T_max, self.num_observers, -1),
             "raw_feat": raw_feat,
             "cot_logits": cot_logits,
             "v_gate": v_gate,

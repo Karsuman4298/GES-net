@@ -33,7 +33,15 @@ def collate_fn(batch):
 class CustomVideoDataset(Dataset):
     def __init__(self, root_dir, train=True):
         self.root_dir = root_dir
-        self.pkl_dir = os.path.join(os.path.dirname(root_dir), 'pkl_files')
+        ancestor = os.path.abspath(root_dir)
+        candidates = []
+        while True:
+            candidates.append(os.path.join(ancestor, 'pkl_files'))
+            parent = os.path.dirname(ancestor)
+            if parent == ancestor:
+                break
+            ancestor = parent
+        self.pkl_dir = next((p for p in candidates if os.path.isdir(p)), candidates[2])
 
         csv_name = 'train.csv' if train else 'test.csv'
         self.video_folders = pd.read_csv(os.path.join(root_dir, csv_name), header=None)[0].tolist()

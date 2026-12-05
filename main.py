@@ -119,19 +119,18 @@ def train_one_epoch(model, dataloader, optimizer, criteria, device, task_name, e
     # --- Temperature annealing ---
     tau_start, tau_end, anneal_epochs = 1.0, 0.1, 60
     tau = max(tau_end, tau_start - (tau_start - tau_end) * (epoch / anneal_epochs))
-    # Loss weights.
-    w_mse, w_mae = 5.0, 20.0
-    w_gest = max(0.2, 0.6 - (epoch / 200))  # Reduce classification weight over time.
-    w_err, w_tmse = 0.5, args.lambda_ * 0.5
-    w_cot = 0.5
-    w_global_energy = 1.0
+    # Paper objective: Lskill = MSE + MAE and alpha=0.1 multiplies the
+    # multi-stage/alignment losses. lambda_ weights the temporal smoothing
+    # term, following the released training interface.
+    w_mse, w_mae = 1.0, 1.0
+    w_gest, w_err, w_tmse = 1.0, 1.0, args.lambda_
+    w_cot = 1.0
     # Loss monitor.
     monitor = {
         'total': 0.0,
         'skill': 0.0,
         'ms_tcn': 0.0,
         'cot': 0.0,
-        'g16': 0.0,
         'mask_rate': 0.0
     }
 
@@ -143,7 +142,7 @@ def train_one_epoch(model, dataloader, optimizer, criteria, device, task_name, e
 
         optimizer.zero_grad()
         # A. Inverse scheduled sampling.
-        masked_g_labels, current_rate = get_element_wise_mask_inverse(g_labels, lengths, epoch, start_pct=0.30)
+        masked_g_labels, current_rate = get_element_wise_mask_inverse(g_labels, lengths, epoch, start_pct=0.35)
         # B. Forward pass with v_jitter.
         output = model(dv3_feat, masked_g_labels, lengths, tau=tau)
         # C. Regression loss for the main KPI.
@@ -152,7 +151,7 @@ def train_one_epoch(model, dataloader, optimizer, criteria, device, task_name, e
         # D. Length-normalized TCN supervision.
         l_gest, l_err, l_tmse = compute_normalized_sequence_losses(output, g_labels, e_labels, lengths, criteria)
         loss_ms_tcn = w_gest * l_gest + w_err * l_err + w_tmse * l_tmse
-        # E. CoT alignment and G16 penalty.
+        # E. CoT observer-alignment loss.
         logits = output['cot_logits']
         B_T, num_obs, _ = logits.shape
 
@@ -160,11 +159,9 @@ def train_one_epoch(model, dataloader, optimizer, criteria, device, task_name, e
         loss_cot_raw = F.cross_entropy(logits.view(-1, num_obs), target.reshape(-1), reduction='none')
         loss_cot = loss_cot_raw.mean()
 
-        loss_global_penalty = torch.abs(output['global_energy'] - 0.10)
-        # F. Aggregate losses and downweight auxiliary signals.
+        # F. Aggregate losses with the paper's auxiliary-loss coefficient.
         aux_loss = 0.1 * (loss_ms_tcn + w_cot * loss_cot)
-        global_energy_loss = w_global_energy * loss_global_penalty
-        batch_loss = loss_skill + aux_loss + global_energy_loss
+        batch_loss = loss_skill + aux_loss
 
         batch_loss.backward()
         # Clip gradients to reduce numerical spikes.
@@ -173,9 +170,8 @@ def train_one_epoch(model, dataloader, optimizer, criteria, device, task_name, e
 
         monitor['total'] += batch_loss.item()
         monitor['skill'] += loss_skill.item()
-        monitor['ms_tcn'] += (w_gest * l_gest + w_err * l_err).item()  # Action and error prediction.
+        monitor['ms_tcn'] += loss_ms_tcn.item()
         monitor['cot'] += (w_cot * loss_cot).item()
-        monitor['g16'] += global_energy_loss.item()
         monitor['mask_rate'] += current_rate
 
         total_loss += batch_loss.item()
@@ -205,7 +201,10 @@ def validate(model, dataloader, device, task_name, epoch):
     with torch.no_grad():
         for data in dataloader:
             names, lengths, dv3_feat, e_labels, g_labels, s_labels = data
-            output = model(dv3_feat.to(device), g_labels.to(device), lengths.to(device))
+            output = model(
+                dv3_feat.to(device), g_labels.to(device), lengths.to(device),
+                training_mode=False
+            )
 
             pred_scores_norm = output['score'].cpu().numpy()
             for i in range(len(pred_scores_norm)):
@@ -248,7 +247,7 @@ def validate(model, dataloader, device, task_name, epoch):
 
 
 # 4. Main training loop
-def train_and_validate(args, data_split_path, task_name):
+def train_and_validate(args, data_split_path, task_name, fold_name):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     set_random_seed(args.seed)
 
@@ -283,60 +282,35 @@ def train_and_validate(args, data_split_path, task_name):
         avg_loss, current_tau, mask_rate = train_one_epoch(model, train_loader, optimizer, criteria, device, task_name, epoch, args)
         scc, mae, e_acc, e_f1, g_acc, g_f1 = validate(model, test_loader, device, task_name, epoch=epoch)
         scheduler.step(epoch)
-        all_records.append((scc, mae, epoch+1))
+        all_records.append({
+            'epoch': epoch + 1,
+            'scc': float(scc),
+            'mae': float(mae),
+            'error_accuracy': float(e_acc),
+            'error_f1': float(e_f1),
+            'gesture_accuracy': float(g_acc),
+            'gesture_f1': float(g_f1),
+            'loss': float(avg_loss),
+            'tau': float(current_tau),
+            'mask_rate': float(mask_rate),
+        })
         print(
             f"Epoch [{epoch + 1}/{args.epo}] Loss: {avg_loss:.4f} | Tau: {current_tau:.2f} | SCC: {scc:.4f} MAE: {mae:.4f}")
         print(f"      [Aux] Err Acc: {e_acc:.3f} | Gest Acc: {g_acc:.3f}\n")
 
-    # Sort by SCC descending.
-    all_records_sorted_by_scc = sorted(all_records, key=lambda x: x[0], reverse=True)
-    # Group the top four unique SCC values.
-    top_scc_groups = {}  # {scc_value: [(scc, mae, epoch), ...]}
-    for record in all_records_sorted_by_scc:
-        scc_val = record[0]
-        if scc_val not in top_scc_groups:
-            top_scc_groups[scc_val] = []
-        top_scc_groups[scc_val].append(record)
-    # Keep the top four unique SCC values.
-    unique_top_sccs = sorted(top_scc_groups.keys(), reverse=True)[:4]
-    # Build final results.
-    final_results = []
-    for rank, scc_val in enumerate(unique_top_sccs):
-        group = top_scc_groups[scc_val]
-        # Sort by MAE ascending.
-        group_sorted_by_mae = sorted(group, key=lambda x: x[1])
-        if rank == 0:  # Best SCC.
-            # Keep up to three best MAE results.
-            num_to_take = min(3, len(group_sorted_by_mae))
-            for i in range(num_to_take):
-                final_results.append(group_sorted_by_mae[i])
-        else:  # SCC ranks 2-4.
-            # Keep the best MAE result.
-            final_results.append(group_sorted_by_mae[0])
-
-    # ===== Print results =====
-    print("\n" + "=" * 30)
-    print(f"Final Top Results for {task_name}:")
-    print("=" * 30)
-    # Count how many results share the best SCC.
-    max_scc = unique_top_sccs[0]
-    max_scc_count = sum(1 for r in final_results if r[0] == max_scc)
-    for i, (scc, mae, ep) in enumerate(final_results):
-        if i < max_scc_count:
-            # Results with the best SCC.
-            if max_scc_count == 1:
-                rank_label = "SCC Top-1 (MAE Best)"
-            else:
-                mae_rank = i + 1
-                rank_label = f"SCC Top-1 (MAE Rank-{mae_rank})"
-        else:
-            # Results with SCC ranks 2-4.
-            scc_rank = unique_top_sccs.index(scc) + 1
-            rank_label = f"SCC Top-{scc_rank} (MAE Best)"
-        print(f"  [{rank_label}] SCC={scc:.5f}, MAE={mae:.5f} (Epoch {ep})")
-    print("=" * 30 + "\n")
-
-    return 0
+    # The released implementation evaluates the held-out fold each epoch.
+    # Select the epoch with highest SCC (MAE breaks ties) and save every
+    # epoch so the selection can be audited later.
+    best_record = max(all_records, key=lambda r: (r['scc'], -r['mae']))
+    os.makedirs(args.results_dir, exist_ok=True)
+    history_path = os.path.join(
+        args.results_dir, f'{task_name}_{args.setting}_{fold_name}_epochs.csv'
+    )
+    pd.DataFrame(all_records).to_csv(history_path, index=False)
+    fold_record = {'fold': fold_name, **best_record}
+    print(f"Selected {fold_name}: SCC={best_record['scc']:.5f}, "
+          f"MAE={best_record['mae']:.5f} at epoch {best_record['epoch']}")
+    return fold_record
 
 
 def main():
@@ -345,15 +319,33 @@ def main():
     parser.add_argument('-task_name', default='All_SU', type=str, help='NP/SU/All_NP/All_SU')
     parser.add_argument('-epo', default=200, type=int)
     parser.add_argument('-bs', default=8, type=int)
-    parser.add_argument('-lr', default=1e-4, type=float)
+    parser.add_argument('-lr', default=None, type=float,
+                        help='Defaults to 6e-4 for JIGSAWS and 1e-3 for RARP')
     parser.add_argument('-stages', default=4, type=int)
     parser.add_argument('-layers', default=10, type=int)
     parser.add_argument('-seed', default=3407, type=int)
-    parser.add_argument('-num_gest', default=8, type=int, help='8/15')
+    parser.add_argument('-num_gest', default=None, type=int, help='8 for RARP, 15 for JIGSAWS')
     parser.add_argument('-lambda_', default=0.15, type=float)  # TMSE weight.
-    parser.add_argument('--soft_pooling', action='store_true')
-    parser.add_argument('-clip_path', default='/path/to/rarp_clip_feat.npy')
+    pool_group = parser.add_mutually_exclusive_group()
+    pool_group.add_argument('--soft_pooling', dest='soft_pooling', action='store_true')
+    pool_group.add_argument('--no_soft_pooling', dest='soft_pooling', action='store_false')
+    parser.set_defaults(soft_pooling=True)
+    parser.add_argument('-clip_path', default=None, help='Task-specific CLIP gesture embeddings (.npy)')
+    parser.add_argument('--data-root', default='data', help='Directory containing JIGSAWS/ and/or RARP/')
+    parser.add_argument('--results-dir', default='results')
     args = parser.parse_args()
+
+    if args.num_gest is None:
+        args.num_gest = 8 if args.task_name == 'RARP' else 15
+    if args.lr is None:
+        args.lr = 1e-3 if args.task_name == 'RARP' else 6e-4
+    if args.clip_path is None:
+        if args.task_name == 'RARP':
+            args.clip_path = os.path.join('utils', 'rarp_gesture_clip_feat.npy')
+        else:
+            args.clip_path = os.path.join(args.data_root, 'JIGSAWS', 'clip_gestures.npy')
+    if not os.path.isfile(args.clip_path):
+        raise FileNotFoundError(f'CLIP prompt embedding file not found: {args.clip_path}')
 
     print(f'Setting: {args.setting}')
     print(f'Task Name: {args.task_name}')
@@ -383,12 +375,26 @@ def main():
     else:
         raise ValueError(f"Invalid setting '{setting}' or task_name '{task_name}'")
 
+    fold_results = []
     for out in outs:
-        root_data_path = f'/path/to/Datasets/{dataset_name}/'
+        root_data_path = os.path.join(args.data_root, dataset_name)
+        if dataset_name == 'JIGSAWS':
+            task_group = 'NP' if task_name in ('NP', 'All_NP') else 'SU'
+            root_data_path = os.path.join(root_data_path, task_group)
         data_split_path = os.path.join(root_data_path, setting, out)
         print(f"\n>>> Starting cross-validation fold: {out}")
 
-        train_and_validate(args, data_split_path, task_name)
+        fold_results.append(train_and_validate(args, data_split_path, task_name, out))
+
+    results_frame = pd.DataFrame(fold_results)
+    os.makedirs(args.results_dir, exist_ok=True)
+    result_path = os.path.join(args.results_dir, f'{task_name}_{setting}_folds.csv')
+    results_frame.to_csv(result_path, index=False)
+    print(f'\nFold metrics saved to {result_path}')
+    print('Cross-validation mean ± sample SD:')
+    for metric in ['scc', 'mae', 'error_accuracy', 'error_f1', 'gesture_accuracy', 'gesture_f1']:
+        print(f"  {metric}: {results_frame[metric].mean():.5f} ± "
+              f"{results_frame[metric].std(ddof=1):.5f}")
 
 if __name__ == "__main__":
     main()

@@ -1,0 +1,13 @@
+# Licensed/private source data and generated features must stay out of Git.
+/JIGSAWS/
+/RARP-skill.zip
+/data/
+/processed_data/
+/external/
+/results/
+/checkpoints/
+*.pkl
+*.pth
+*.pt
+__pycache__/
+.DS_Store
