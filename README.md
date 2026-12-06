@@ -75,7 +75,34 @@ python main.py -setting 4fold -task_name RARP -num_gest 8 \
   -clip_path utils/rarp_gesture_clip_feat.npy --data-root data
 ```
 
-The defaults are 200 epochs, batch size 8, four temporal stages, ten layers per stage, seed 3407, and paper learning rates (JIGSAWS `6e-4`, RARP `1e-3`). The main method enables soft error weighting by default; `--no_soft_pooling` disables it for an ablation. Results and epoch histories are written as CSV files under `results/`.
+The defaults are 200 epochs, batch size 8, four temporal stages, ten layers per stage, seed 3407, and paper learning rates (JIGSAWS `6e-4`, RARP `1e-3`). The main method enables soft error weighting by default; `--no_soft_pooling` disables it for an ablation. Fold metrics and epoch histories are written as CSV files under `results/`. The selected best-SCC model for every fold (MAE breaks SCC ties) is saved under `results/checkpoints/` as `{task}_{setting}_{fold}_best.pt`. Each checkpoint contains the model state, selected epoch, metrics, and model/training configuration.
+
+Example for loading a saved fold checkpoint:
+
+```python
+import torch
+from models import GESNet
+
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+checkpoint = torch.load(
+    'results/checkpoints/NP_LOSO3_1out_best.pt',
+    map_location='cpu',
+    weights_only=True,
+)
+config = checkpoint['model_config']
+model = GESNet(
+    clip_feat_path=config['clip_feat_path'],
+    num_actions=config['num_actions'],
+    num_stages=config['num_stages'],
+    num_layers=config['num_layers'],
+    use_soft_error=config['use_soft_error'],
+    use_tdf=config['use_tdf'],
+).to(device)
+model.load_state_dict(checkpoint['model_state_dict'])
+model.eval()
+print('Selected epoch:', checkpoint['epoch'])
+print('Fold metrics:', checkpoint['metrics'])
+```
 
 ## Important reproducibility notes
 

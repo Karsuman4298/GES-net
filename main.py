@@ -279,9 +279,14 @@ def train_and_validate(args, data_split_path, task_name, fold_name):
 
     all_records = []
     os.makedirs(args.results_dir, exist_ok=True)
+    os.makedirs(args.checkpoint_dir, exist_ok=True)
     history_path = os.path.join(
         args.results_dir, f'{task_name}_{args.setting}_{fold_name}_epochs.csv'
     )
+    checkpoint_path = os.path.join(
+        args.checkpoint_dir, f'{task_name}_{args.setting}_{fold_name}_best.pt'
+    )
+    best_selection_key = None
     for epoch in range(args.epo):
         # Pass epoch to compute tau.
         avg_loss, current_tau, mask_rate = train_one_epoch(model, train_loader, optimizer, criteria, device, task_name, epoch, args)
@@ -299,6 +304,38 @@ def train_and_validate(args, data_split_path, task_name, fold_name):
             'tau': float(current_tau),
             'mask_rate': float(mask_rate),
         })
+        selection_key = (float(scc), -float(mae))
+        if best_selection_key is None or selection_key > best_selection_key:
+            best_selection_key = selection_key
+            checkpoint = {
+                'model_state_dict': {
+                    name: tensor.detach().cpu().clone()
+                    for name, tensor in model.state_dict().items()
+                },
+                'epoch': epoch + 1,
+                'metrics': all_records[-1],
+                'task_name': task_name,
+                'setting': args.setting,
+                'fold': fold_name,
+                'model_config': {
+                    'num_actions': args.num_gest,
+                    'num_stages': args.stages,
+                    'num_layers': args.layers,
+                    'use_soft_error': args.soft_pooling,
+                    'use_tdf': True,
+                    'clip_feat_path': os.path.abspath(args.clip_path),
+                },
+                'training_config': {
+                    'seed': args.seed,
+                    'batch_size': args.bs,
+                    'learning_rate': args.lr,
+                    'epochs': args.epo,
+                    'lambda_tmse': args.lambda_,
+                },
+            }
+            temporary_checkpoint = checkpoint_path + '.tmp'
+            torch.save(checkpoint, temporary_checkpoint)
+            os.replace(temporary_checkpoint, checkpoint_path)
         # Persist progress every epoch so an interrupted session still leaves
         # a usable history for completed epochs.
         pd.DataFrame(all_records).to_csv(history_path, index=False)
@@ -310,9 +347,10 @@ def train_and_validate(args, data_split_path, task_name, fold_name):
     # Select the epoch with highest SCC (MAE breaks ties) and save every
     # epoch so the selection can be audited later.
     best_record = max(all_records, key=lambda r: (r['scc'], -r['mae']))
-    fold_record = {'fold': fold_name, **best_record}
+    fold_record = {'fold': fold_name, **best_record, 'checkpoint': checkpoint_path}
     print(f"Selected {fold_name}: SCC={best_record['scc']:.5f}, "
           f"MAE={best_record['mae']:.5f} at epoch {best_record['epoch']}")
+    print(f"Best checkpoint saved to {checkpoint_path}")
     return fold_record
 
 
@@ -336,9 +374,13 @@ def main():
     parser.add_argument('-clip_path', default=None, help='Task-specific CLIP gesture embeddings (.npy)')
     parser.add_argument('--data-root', default='data', help='Directory containing JIGSAWS/ and/or RARP/')
     parser.add_argument('--results-dir', default='results')
+    parser.add_argument('--checkpoint-dir', default=None,
+                        help='Where best-per-fold model checkpoints are saved (default: results/checkpoints)')
     parser.add_argument('--fold', default=None,
                         help='Run a single fold (e.g. 1out or F1) instead of the whole protocol')
     args = parser.parse_args()
+    if args.checkpoint_dir is None:
+        args.checkpoint_dir = os.path.join(args.results_dir, 'checkpoints')
 
     if args.num_gest is None:
         args.num_gest = 8 if args.task_name == 'RARP' else 15
