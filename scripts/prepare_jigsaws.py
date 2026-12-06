@@ -76,13 +76,27 @@ def read_error_segments(error_root):
             path = os.path.join(base, filename)
             with open(path, newline='', encoding='utf-8-sig') as f:
                 for row in csv.DictReader(f):
-                    name = (row.get('name') or '').strip()
+                    # The UVA consensus CSVs call this column `files` (some
+                    # exports use `name` or `filename`). Normalize headers so
+                    # their optional index/BOM does not hide the video name.
+                    normalized = {
+                        str(key).strip().lstrip('\ufeff').lower(): (value or '').strip()
+                        for key, value in row.items() if key is not None
+                    }
+                    name = next(
+                        (normalized[key] for key in ('name', 'files', 'file', 'filename')
+                         if normalized.get(key)),
+                        '',
+                    )
                     match = VIDEO_RE.fullmatch(os.path.basename(name))
                     if not match:
                         continue
                     task, user, trial, start, end = match.groups()
                     video_id = f'{task}_{user}{trial}'
-                    label = int(row['label_err1_nor0'])
+                    label_value = normalized.get('label_err1_nor0')
+                    if label_value == '':
+                        raise ValueError(f'{path}: missing label_err1_nor0 value')
+                    label = int(label_value)
                     if label not in (0, 1):
                         raise ValueError(f'{path}: invalid binary error label {label}')
                     segments[video_id].append((int(start), int(end), label))

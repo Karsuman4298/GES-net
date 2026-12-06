@@ -1,5 +1,6 @@
 # Licensed/private source data and generated features must stay out of Git.
 /JIGSAWS/
+/JIGSAWS.zip
 /RARP-skill.zip
 /data/
 /processed_data/
