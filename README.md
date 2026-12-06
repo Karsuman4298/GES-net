@@ -68,6 +68,18 @@ After preprocessing, one command launches every implemented full-model protocol 
 bash scripts/run_reproduction.sh
 ```
 
+### Retrain with the authors' upstream loss implementation
+
+The default training code uses the loss weights and global-energy penalty from the authors' released GitHub implementation. To rerun every implemented fold and keep these new outputs separate from earlier runs, use:
+
+```bash
+bash scripts/retrain_upstream.sh
+```
+
+This runs 29 fold trainings (NP LOSO/LOUO, SU LOSO/LOUO, and RARP four-fold), 200 epochs each, with batch size 8. Results, epoch histories, and best-per-fold checkpoints are written to `results_upstream/` by default. Override settings as needed, for example `RESULTS_DIR=results_upstream BATCH_SIZE=1 GRAD_ACCUM_STEPS=8 START_FROM=rarp bash scripts/retrain_upstream.sh` to run the RARP stage with gradient accumulation on a lower-memory GPU. You can also override `EPOCHS`, `DATA_ROOT`, `JIGSAWS_CLIP`, and `RARP_CLIP` as described below. The script resumes by stage, not by epoch; a failed stage must be rerun from its beginning.
+
+The upstream loss settings are: skill loss `5 × MSE + 20 × MAE`; gesture loss weight `max(0.2, 0.6 - epoch/200)`; error loss weight `0.5`; temporal-smoothing weight `0.5 × lambda` (default `lambda=0.15`); observer-classification weight `0.5`; and a global-energy penalty `abs(global_energy - 0.10)`. The auxiliary sum is multiplied by `0.1`. Scheduled masking starts at 30%, matching the released code. These implementation settings do not exactly match the compact loss equation and 35% masking rate stated in the paper; this run is intended to reproduce the authors' released code behavior.
+
 Set `EPOCHS`, `DATA_ROOT`, `RESULTS_DIR`, `JIGSAWS_CLIP`, or `RARP_CLIP` in the environment to override defaults. For example, `EPOCHS=2 bash scripts/run_reproduction.sh` runs a short pipeline check; use the default 200 epochs for the paper configuration. Each command can also be run on its own:
 
 To continue after a completed stage or a stopped run, set `START_FROM` to `np_loso` (default), `np_louo`, `su_loso`, `su_louo`, or `rarp`. For example, `START_FROM=np_louo bash scripts/run_reproduction.sh` skips the already completed NP LOSO experiment. If GPU memory is limited, `START_FROM=rarp BATCH_SIZE=1 GRAD_ACCUM_STEPS=8 bash scripts/run_reproduction.sh` runs RARP with one video per micro-batch and accumulates gradients to an effective batch size of 8.

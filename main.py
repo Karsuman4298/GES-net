@@ -120,18 +120,20 @@ def train_one_epoch(model, dataloader, optimizer, criteria, device, task_name, e
     # --- Temperature annealing ---
     tau_start, tau_end, anneal_epochs = 1.0, 0.1, 60
     tau = max(tau_end, tau_start - (tau_start - tau_end) * (epoch / anneal_epochs))
-    # Paper objective: Lskill = MSE + MAE and alpha=0.1 multiplies the
-    # multi-stage/alignment losses. lambda_ weights the temporal smoothing
-    # term, following the released training interface.
-    w_mse, w_mae = 1.0, 1.0
-    w_gest, w_err, w_tmse = 1.0, 1.0, args.lambda_
-    w_cot = 1.0
+    # Match the authors' released upstream training implementation.
+    # These weights differ from the compact loss formula in the paper.
+    w_mse, w_mae = 5.0, 20.0
+    w_gest = max(0.2, 0.6 - (epoch / 200))
+    w_err, w_tmse = 0.5, args.lambda_ * 0.5
+    w_cot = 0.5
+    w_global_energy = 1.0
     # Loss monitor.
     monitor = {
         'total': 0.0,
         'skill': 0.0,
         'ms_tcn': 0.0,
         'cot': 0.0,
+        'g16': 0.0,
         'mask_rate': 0.0
     }
 
@@ -145,7 +147,7 @@ def train_one_epoch(model, dataloader, optimizer, criteria, device, task_name, e
         s_norm = torch.tensor([normalize_score(s.item(), task_name) for s in s_label]).to(device).float()
 
         # A. Inverse scheduled sampling.
-        masked_g_labels, current_rate = get_element_wise_mask_inverse(g_labels, lengths, epoch, start_pct=0.35)
+        masked_g_labels, current_rate = get_element_wise_mask_inverse(g_labels, lengths, epoch, start_pct=0.30)
         # B. Forward pass with v_jitter.
         output = model(dv3_feat, masked_g_labels, lengths, tau=tau)
         # C. Regression loss for the main KPI.
@@ -154,7 +156,7 @@ def train_one_epoch(model, dataloader, optimizer, criteria, device, task_name, e
         # D. Length-normalized TCN supervision.
         l_gest, l_err, l_tmse = compute_normalized_sequence_losses(output, g_labels, e_labels, lengths, criteria)
         loss_ms_tcn = w_gest * l_gest + w_err * l_err + w_tmse * l_tmse
-        # E. CoT observer-alignment loss.
+        # E. CoT observer-alignment loss, as in the authors' released code.
         logits = output['cot_logits']
         B_T, num_obs, _ = logits.shape
 
@@ -162,9 +164,11 @@ def train_one_epoch(model, dataloader, optimizer, criteria, device, task_name, e
         loss_cot_raw = F.cross_entropy(logits.view(-1, num_obs), target.reshape(-1), reduction='none')
         loss_cot = loss_cot_raw.mean()
 
-        # F. Aggregate losses with the paper's auxiliary-loss coefficient.
+        loss_global_penalty = torch.abs(output['global_energy'] - 0.10)
+        # F. Aggregate losses using the authors' released weighting scheme.
         aux_loss = 0.1 * (loss_ms_tcn + w_cot * loss_cot)
-        batch_loss = loss_skill + aux_loss
+        global_energy_loss = w_global_energy * loss_global_penalty
+        batch_loss = loss_skill + aux_loss + global_energy_loss
 
         # Accumulate per-video mean losses across micro-batches. Weighting by
         # sample count also handles a smaller final batch correctly.
@@ -185,8 +189,9 @@ def train_one_epoch(model, dataloader, optimizer, criteria, device, task_name, e
 
         monitor['total'] += batch_loss.item()
         monitor['skill'] += loss_skill.item()
-        monitor['ms_tcn'] += loss_ms_tcn.item()
+        monitor['ms_tcn'] += (w_gest * l_gest + w_err * l_err).item()
         monitor['cot'] += (w_cot * loss_cot).item()
+        monitor['g16'] += global_energy_loss.item()
         monitor['mask_rate'] += current_rate
 
         total_loss += batch_loss.item()
@@ -346,6 +351,17 @@ def train_and_validate(args, data_split_path, task_name, fold_name):
                     'epochs': args.epo,
                     'lambda_tmse': args.lambda_,
                     'gradient_accumulation_steps': args.grad_accum_steps,
+                    'loss_profile': 'authors_upstream',
+                    'loss_weights': {
+                        'mse': 5.0,
+                        'mae': 20.0,
+                        'gesture': max(0.2, 0.6 - ((epoch) / 200)),
+                        'error': 0.5,
+                        'temporal_smoothing': args.lambda_ * 0.5,
+                        'observer_classification': 0.5,
+                        'global_energy_penalty': 1.0,
+                        'auxiliary_multiplier': 0.1,
+                    },
                 },
             }
             temporary_checkpoint = checkpoint_path + '.tmp'
