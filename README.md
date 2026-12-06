@@ -52,6 +52,14 @@ python scripts/prepare_rarp.py \
 
 The JIGSAWS preprocessor uses the official 15-class gesture vocabulary, maps `G1`–`G15` to model labels 0–14, reads the GRS field from each task's metadata, samples video at 5 Hz, and writes per-video pickles. It creates the paper's five supertrial-out folds and subject-out folds under `data/JIGSAWS/{NP,SU}/...`. RARP's provided features are already cached in its pickle files.
 
+To rebuild JIGSAWS fold CSVs from existing processed pickles without decoding videos or recomputing DINOv3 features, run:
+
+```bash
+python scripts/rebuild_jigsaws_splits.py \
+  --pkl-dir data/JIGSAWS/pkl_files \
+  --output-root data/JIGSAWS
+```
+
 ## Train all full-model folds
 
 After preprocessing, one command launches every implemented full-model protocol in sequence:

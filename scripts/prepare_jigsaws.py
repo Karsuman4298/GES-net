@@ -168,13 +168,15 @@ def write_folds(task_out, video_ids):
         if protocol == 'LOSO3':
             fold_ids = [str(i) for i in range(1, 6)]
         else:
-            fold_ids = sorted({video_id.split('_')[1][0] for video_id in video_ids})
+            # Split from the final ID component: Needle_Passing itself contains
+            # an underscore, so split('_')[1] is "Passing", not the subject.
+            fold_ids = sorted({video_id.rsplit('_', 1)[1][0] for video_id in video_ids})
         for fold_id in fold_ids:
             if protocol == 'LOSO3':
                 held_out = {v for v in video_ids if int(v[-3:]) == int(fold_id)}
                 fold_name = f'{fold_id}out'
             else:
-                held_out = {v for v in video_ids if v.split('_')[1][0] == fold_id}
+                held_out = {v for v in video_ids if v.rsplit('_', 1)[1][0] == fold_id}
                 fold_name = f'{fold_ids.index(fold_id) + 1}out'
             if not held_out:
                 raise ValueError(f'Empty {protocol} fold {fold_id} under {task_out}')
