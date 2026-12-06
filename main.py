@@ -278,6 +278,10 @@ def train_and_validate(args, data_split_path, task_name, fold_name):
     criteria = {'mse': nn.MSELoss(), 'l1': nn.L1Loss(), 'ce': nn.CrossEntropyLoss(ignore_index=-100)}
 
     all_records = []
+    os.makedirs(args.results_dir, exist_ok=True)
+    history_path = os.path.join(
+        args.results_dir, f'{task_name}_{args.setting}_{fold_name}_epochs.csv'
+    )
     for epoch in range(args.epo):
         # Pass epoch to compute tau.
         avg_loss, current_tau, mask_rate = train_one_epoch(model, train_loader, optimizer, criteria, device, task_name, epoch, args)
@@ -295,6 +299,9 @@ def train_and_validate(args, data_split_path, task_name, fold_name):
             'tau': float(current_tau),
             'mask_rate': float(mask_rate),
         })
+        # Persist progress every epoch so an interrupted session still leaves
+        # a usable history for completed epochs.
+        pd.DataFrame(all_records).to_csv(history_path, index=False)
         print(
             f"Epoch [{epoch + 1}/{args.epo}] Loss: {avg_loss:.4f} | Tau: {current_tau:.2f} | SCC: {scc:.4f} MAE: {mae:.4f}")
         print(f"      [Aux] Err Acc: {e_acc:.3f} | Gest Acc: {g_acc:.3f}\n")
@@ -303,11 +310,6 @@ def train_and_validate(args, data_split_path, task_name, fold_name):
     # Select the epoch with highest SCC (MAE breaks ties) and save every
     # epoch so the selection can be audited later.
     best_record = max(all_records, key=lambda r: (r['scc'], -r['mae']))
-    os.makedirs(args.results_dir, exist_ok=True)
-    history_path = os.path.join(
-        args.results_dir, f'{task_name}_{args.setting}_{fold_name}_epochs.csv'
-    )
-    pd.DataFrame(all_records).to_csv(history_path, index=False)
     fold_record = {'fold': fold_name, **best_record}
     print(f"Selected {fold_name}: SCC={best_record['scc']:.5f}, "
           f"MAE={best_record['mae']:.5f} at epoch {best_record['epoch']}")
@@ -334,6 +336,8 @@ def main():
     parser.add_argument('-clip_path', default=None, help='Task-specific CLIP gesture embeddings (.npy)')
     parser.add_argument('--data-root', default='data', help='Directory containing JIGSAWS/ and/or RARP/')
     parser.add_argument('--results-dir', default='results')
+    parser.add_argument('--fold', default=None,
+                        help='Run a single fold (e.g. 1out or F1) instead of the whole protocol')
     args = parser.parse_args()
 
     if args.num_gest is None:
@@ -375,6 +379,11 @@ def main():
         dataset_name = 'RARP'
     else:
         raise ValueError(f"Invalid setting '{setting}' or task_name '{task_name}'")
+
+    if args.fold is not None:
+        if args.fold not in outs:
+            raise ValueError(f"Fold '{args.fold}' is not valid for {setting}/{task_name}; choose from {outs}")
+        outs = [args.fold]
 
     fold_results = []
     for out in outs:
