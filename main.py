@@ -135,13 +135,15 @@ def train_one_epoch(model, dataloader, optimizer, criteria, device, task_name, e
         'mask_rate': 0.0
     }
 
-    for data in dataloader:
+    accumulation_steps = args.grad_accum_steps
+    num_batches = len(dataloader)
+    optimizer.zero_grad(set_to_none=True)
+    for batch_idx, data in enumerate(dataloader):
         names, lengths, dv3_feat, e_labels, g_labels, s_label = data
         dv3_feat, g_labels, lengths = dv3_feat.to(device), g_labels.to(device).long(), lengths.to(device)
         e_labels, s_label = e_labels.to(device).long(), s_label.to(device)
         s_norm = torch.tensor([normalize_score(s.item(), task_name) for s in s_label]).to(device).float()
 
-        optimizer.zero_grad()
         # A. Inverse scheduled sampling.
         masked_g_labels, current_rate = get_element_wise_mask_inverse(g_labels, lengths, epoch, start_pct=0.35)
         # B. Forward pass with v_jitter.
@@ -164,10 +166,22 @@ def train_one_epoch(model, dataloader, optimizer, criteria, device, task_name, e
         aux_loss = 0.1 * (loss_ms_tcn + w_cot * loss_cot)
         batch_loss = loss_skill + aux_loss
 
-        batch_loss.backward()
-        # Clip gradients to reduce numerical spikes.
-        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-        optimizer.step()
+        # Accumulate per-video mean losses across micro-batches. Weighting by
+        # sample count also handles a smaller final batch correctly.
+        group_start = (batch_idx // accumulation_steps) * accumulation_steps
+        group_sample_count = min(
+            accumulation_steps * args.bs,
+            len(dataloader.dataset) - group_start * args.bs,
+        )
+        scaled_loss = batch_loss * (len(s_label) / group_sample_count)
+        scaled_loss.backward()
+        is_group_end = ((batch_idx + 1) % accumulation_steps == 0 or
+                        batch_idx + 1 == num_batches)
+        if is_group_end:
+            # Clip once after accumulating the effective batch gradients.
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
 
         monitor['total'] += batch_loss.item()
         monitor['skill'] += loss_skill.item()
@@ -331,6 +345,7 @@ def train_and_validate(args, data_split_path, task_name, fold_name):
                     'learning_rate': args.lr,
                     'epochs': args.epo,
                     'lambda_tmse': args.lambda_,
+                    'gradient_accumulation_steps': args.grad_accum_steps,
                 },
             }
             temporary_checkpoint = checkpoint_path + '.tmp'
@@ -360,6 +375,8 @@ def main():
     parser.add_argument('-task_name', default='All_SU', type=str, help='NP/SU/All_NP/All_SU')
     parser.add_argument('-epo', default=200, type=int)
     parser.add_argument('-bs', default=8, type=int)
+    parser.add_argument('--grad-accum-steps', default=1, type=int,
+                        help='Micro-batches per optimizer step; effective batch is approximately bs * this value')
     parser.add_argument('-lr', default=None, type=float,
                         help='Defaults to 6e-4 for JIGSAWS and 1e-3 for RARP')
     parser.add_argument('-stages', default=4, type=int)
@@ -379,6 +396,8 @@ def main():
     parser.add_argument('--fold', default=None,
                         help='Run a single fold (e.g. 1out or F1) instead of the whole protocol')
     args = parser.parse_args()
+    if args.bs < 1 or args.grad_accum_steps < 1:
+        raise ValueError('Batch size and gradient accumulation steps must be positive')
     if args.checkpoint_dir is None:
         args.checkpoint_dir = os.path.join(args.results_dir, 'checkpoints')
 
