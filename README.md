@@ -70,6 +70,8 @@ bash scripts/run_reproduction.sh
 
 Set `EPOCHS`, `DATA_ROOT`, `RESULTS_DIR`, `JIGSAWS_CLIP`, or `RARP_CLIP` in the environment to override defaults. For example, `EPOCHS=2 bash scripts/run_reproduction.sh` runs a short pipeline check; use the default 200 epochs for the paper configuration. Each command can also be run on its own:
 
+To continue after a completed stage or a stopped run, set `START_FROM` to `np_loso` (default), `np_louo`, `su_loso`, `su_louo`, or `rarp`. For example, `START_FROM=np_louo bash scripts/run_reproduction.sh` skips the already completed NP LOSO experiment.
+
 ```bash
 python main.py -setting LOSO3 -task_name NP -num_gest 15 \
   -clip_path data/JIGSAWS/clip_gestures.npy --data-root data
