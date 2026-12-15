@@ -12,6 +12,13 @@ case "$TASK:$SETTING" in
   *) echo "Supported JIGSAWS combinations: NP/LOSO3, SU/LOSO3, NP/LOUO, SU/LOUO" >&2; exit 2 ;;
 esac
 
+# The upstream LOUO runs use All_NP/All_SU, which normalizes scores over
+# 7--30. LOSO uses NP/SU and their task-specific score ranges.
+MODEL_TASK="$TASK"
+if [[ "$SETTING" == "LOUO" ]]; then
+  MODEL_TASK="All_${TASK}"
+fi
+
 FOLDS=()
 for ((i=1; i<=FOLD_COUNT; i++)); do
   FOLDS+=(--fold "${i}out=data/JIGSAWS/${TASK}/${SETTING}/${i}out")
@@ -19,7 +26,7 @@ done
 read -r -a VARIANT_ARGS <<< "${VARIANTS:-gesnet masked sald}"
 
 python experiments/gesnet_sald/train.py \
-  --task-name "$TASK" \
+  --task-name "$MODEL_TASK" \
   --clip-path data/JIGSAWS/clip_gestures.npy \
   "${FOLDS[@]}" \
   --variants "${VARIANT_ARGS[@]}" \

@@ -31,6 +31,8 @@ The feature pickle schema must be the one consumed by `CustomVideoDataset` in `d
 
 The commands below train the baseline, masking control, and SALD on identical folds and seeds. They save a best checkpoint and epoch history for every variant/fold, along with fold-level and aggregate CSV/JSON summaries. The default model settings match this checkout's upstream configuration: 200 epochs, batch size 8, seed 3407, four stages, ten layers, soft pooling, and the task-specific default learning rate.
 
+The JIGSAWS launcher maps `NP`/`SU` to `All_NP`/`All_SU` in LOUO mode, matching the upstream score normalization range (7--30). The task-specific NP/SU ranges apply to LOSO3.
+
 ```bash
 # JIGSAWS NP, LOSO3 (five held-out folds)
 TASK=NP SETTING=LOSO3 bash scripts/run_sald_jigsaws.sh
