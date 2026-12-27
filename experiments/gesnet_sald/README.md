@@ -1,10 +1,14 @@
 # SALD experiments for GES-Net
 
-This directory contains an experimental training driver for the first-stage idea in `GES-Net_SALD_Research_Idea.pdf`: self-referenced advantage weighting of the video-level skill loss. It imports the model, dataset, collation, and scheduled gesture-guidance code from this repository. It does not modify GES-Net inference or add trainable parameters.
+This experiment compares the usual GES-Net training objective with two changes to the video features and skill-score loss. All three variants use the same GES-Net model, data folds, and random seed so their results can be compared directly.
 
-## Training objective
+## Training variants
 
-The `gesnet` control is the released GES-Net training objective. `masked` applies mild element-wise dropout to extracted video features, then uses the same original objective. `sald` uses the same masked input as its differentiable hard path and also forwards the unmasked features through the same model, under `no_grad`, for an easy reference. Dropout draws inside the easy and hard model passes are synchronized. The proposed weighting is:
+- **`gesnet`** trains with the existing GES-Net objective.
+- **`masked`** randomly masks individual values in the precomputed DINO features during training, then uses the existing objective. Frames and labels are left in place.
+- **`sald`** uses the same masked input for its gradient-bearing pass, and also runs the unmasked input through the model as an easy reference. The reference pass does not update model parameters. Dropout draws are matched between the two passes.
+
+For each video, SALD compares the skill loss from the masked and unmasked passes. A larger masked-pass loss gives that video a larger normalized weight. SALD adds the weighted masked-pass skill loss to the usual GES-Net loss:
 
 ```text
 A_i = L_hard,i - stop_gradient(L_easy,i)
@@ -13,60 +17,59 @@ w_i = batch_size * u_i / sum(u)
 L = L_GESNet(hard) + sald_coefficient * mean(w_i * L_hard,i)
 ```
 
-The original GES-Net losses remain active on the hard path: skill MSE/MAE, gesture/error supervision, temporal smoothing, observer alignment, and global-energy regularization. Masking acts on extracted DINO features, leaving sequence timing and labels intact. `--detach-weights` is an ablation that stops gradients through the weights; default SALD allows them.
+The original GES-Net losses stay active: skill-score regression, gesture and error supervision, temporal smoothing, observer alignment, and global-energy regularization. `--detach-weights` is an optional ablation; by default gradients can pass through the weights. The weighting is applied per video, not per frame.
 
-This implements video-level skill weighting only. It is a research hypothesis, not a demonstrated improvement. The temporal AGD extension in the proposal is not implemented here.
+## Data and environment
 
-## Data prerequisites
+Run commands from the repository root. The scripts expect prepared feature pickles and fold CSVs in these locations:
 
-Run from the repository root after preparing the same features and official splits used by the GES-Net scripts:
+- JIGSAWS pickles: `data/JIGSAWS/pkl_files/`
+- JIGSAWS splits: `data/JIGSAWS/{NP,SU}/{LOSO3,LOUO}/`
+- JIGSAWS CLIP prompt features: `data/JIGSAWS/clip_gestures.npy`
+- RARP pickles: `data/RARP/pkl_files/`
+- RARP splits: `data/RARP/4fold/`
+- RARP CLIP prompt features: `utils/rarp_gesture_clip_feat.npy`
 
-- JIGSAWS feature pickles under `data/JIGSAWS/pkl_files/`, the official split CSVs under `data/JIGSAWS/{NP,SU}/{LOSO3,LOUO}/`, and `data/JIGSAWS/clip_gestures.npy`.
-- RARP feature pickles under `data/RARP/pkl_files/`, split CSVs under `data/RARP/4fold/`, and `utils/rarp_gesture_clip_feat.npy`.
-- Python dependencies listed in the repository `requirements.txt`.
+Install the packages in `requirements.txt`. The dataset archives and extracted datasets are not included in Git. The pickles must use the schema read by `CustomVideoDataset` in `dataloader.py`.
 
-The feature pickle schema must be the one consumed by `CustomVideoDataset` in `dataloader.py`. Do not commit dataset archives or extracted data to Git.
+## Run the experiments
 
-## Run all variants
-
-The commands below train the baseline, masking control, and SALD on identical folds and seeds. They save a best checkpoint and epoch history for every variant/fold, along with fold-level and aggregate CSV/JSON summaries. The default model settings match this checkout's upstream configuration: 200 epochs, batch size 8, seed 3407, four stages, ten layers, soft pooling, and the task-specific default learning rate.
-
-The JIGSAWS launcher maps `NP`/`SU` to `All_NP`/`All_SU` in LOUO mode, matching the upstream score normalization range (7--30). The task-specific NP/SU ranges apply to LOSO3.
+Each launcher runs `gesnet`, `masked`, and `sald` on the same folds. Defaults are 200 epochs, batch size 8, seed 3407, four temporal stages, and ten layers.
 
 ```bash
-# JIGSAWS NP, LOSO3 (five held-out folds)
+# Needle Passing, leave-one-supertrial-out (five folds)
 TASK=NP SETTING=LOSO3 bash scripts/run_sald_jigsaws.sh
 
-# JIGSAWS suturing, LOUO (eight held-out folds)
+# Needle Passing, leave-one-user-out (seven folds)
+TASK=NP SETTING=LOUO bash scripts/run_sald_jigsaws.sh
+
+# Suturing, leave-one-supertrial-out (five folds)
+TASK=SU SETTING=LOSO3 bash scripts/run_sald_jigsaws.sh
+
+# Suturing, leave-one-user-out (eight folds)
 TASK=SU SETTING=LOUO bash scripts/run_sald_jigsaws.sh
 
 # RARP-skill, four folds
 bash scripts/run_sald_rarp.sh
 ```
 
-Set `EPOCHS`, `BATCH_SIZE`, `SEED`, `MASK_PROB`, `SALD_COEF`, `TEMPERATURE`, `OUTPUT_DIR`, or `VARIANTS` in the environment to override defaults. To run a single fold for a smoke-sized exploratory run, use the Python command directly with one `--fold NAME=DIR` argument.
+The JIGSAWS launcher uses task-specific score ranges for LOSO3 and the combined `All_NP`/`All_SU` score range for LOUO. The launchers accept `EPOCHS`, `BATCH_SIZE`, `SEED`, `MASK_PROB`, `SALD_COEF`, `TEMPERATURE`, `OUTPUT_DIR`, and `VARIANTS` as environment overrides.
 
-Example single fold:
+To run one fold directly, pass it as `NAME=DIR`:
 
 ```bash
 python experiments/gesnet_sald/train.py \
-  --task-name NP --clip-path data/JIGSAWS/clip_gestures.npy \
+  --task-name NP \
+  --clip-path data/JIGSAWS/clip_gestures.npy \
   --fold 1out=data/JIGSAWS/NP/LOSO3/1out \
-  --variants gesnet masked sald --epochs 200 --batch-size 8 --seed 3407
+  --variants gesnet masked sald \
+  --epochs 200 --batch-size 8 --seed 3407 --num-workers 1
 ```
 
-## Outputs and interpretation
+## Results
 
-By default results go under `results_sald/`. Each run directory contains `best.pt` and `history.json`; the root contains `comparison.csv`, `comparison.json`, `summary.csv`, and `summary.json`. Metrics include skill SCC/MAE, gesture macro-F1, error macro-F1, positive error recall, and error AUPRC. Means and sample standard deviations are calculated across the folds supplied to that run.
+For each variant and fold, the run directory contains `best.pt` and `history.json`. The output root contains `comparison.csv`, `comparison.json`, `summary.csv`, and `summary.json`. Metrics include skill SCC and MAE, gesture macro-F1, error macro-F1, error recall, and error AUPRC. The summary reports the mean and sample standard deviation across the folds included in that run.
 
-Compare the `gesnet` baseline row with the corresponding published protocol before interpreting SALD. The paper's reported skill scores are:
+The released training procedure evaluates the held-out fold each epoch and saves the checkpoint with the highest SCC, using MAE to break ties. This keeps the run comparable with that implementation, but the held-out fold is also used for checkpoint selection. For an independent final evaluation, select checkpoints with a validation split made from the training data and evaluate the test fold once.
 
-| Dataset/protocol | SCC | MAE |
-|---|---:|---:|
-| JIGSAWS NP LOSO | 0.91 ± 0.02 | 1.92 ± 0.96 |
-| JIGSAWS NP LOUO | 0.90 ± 0.22 | 2.10 ± 1.40 |
-| JIGSAWS SU LOSO | 0.91 ± 0.10 | 2.21 ± 0.68 |
-| JIGSAWS SU LOUO | 0.79 ± 0.23 | 2.25 ± 1.01 |
-| RARP-skill 4-fold | 0.76 ± 0.15 | 1.38 ± 0.11 |
-
-Exact reproduction still depends on matching the paper's data preprocessing, feature weights, split definitions, and software/hardware versions. The upstream code selects the best epoch on the held-out `test.csv` by SCC (MAE breaks ties); this runner preserves that behavior for comparison with the released implementation. For a leakage-free new experiment, create a validation split from training data and reserve test folds for final evaluation.
+Compare SALD with both `gesnet` and `masked`: the first shows the change from the original objective, while the second shows whether feature masking alone accounts for the result.
